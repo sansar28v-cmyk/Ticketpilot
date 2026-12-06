@@ -12,7 +12,7 @@ if not api_key:
     sys.exit("GROQ_API_KEY missing. Copy .env.example to .env and add your key.")
 
 client = Groq(api_key=api_key)
-MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 # ---------- Fake data ----------
 ORDERS = {
@@ -98,9 +98,15 @@ def ask(question: str) -> str:
     print(f"\n=== USER: {question}")
 
     for _ in range(5):  # loop allows chained tool calls
-        response = client.chat.completions.create(
-            model=MODEL, messages=messages, tools=TOOLS, tool_choice="auto"
-        )
+        try:
+            response = client.chat.completions.create(
+                model=MODEL, messages=messages, tools=TOOLS, tool_choice="auto"
+            )
+        except Exception as e:
+            err = f"API error: {e}"
+            print(f"=== ERROR: {err}")
+            return err
+
         msg = response.choices[0].message
 
         if not msg.tool_calls:
@@ -124,10 +130,22 @@ def ask(question: str) -> str:
         )
 
         for tc in msg.tool_calls:
-            args = json.loads(tc.function.arguments or "{}")
-            print(f"--- TOOL CALL: {tc.function.name}({args})")
-            func = TOOL_FUNCTIONS.get(tc.function.name)
-            result = func(**args) if func else {"error": f"Unknown tool {tc.function.name}"}
+            try:
+                args = json.loads(tc.function.arguments or "{}")
+            except json.JSONDecodeError as e:
+                args = None
+                result = {"error": f"Malformed tool arguments: {e}"}
+
+            if args is not None and not isinstance(args, dict):
+                result = {"error": "Tool arguments must be a JSON object."}
+            elif args is not None:
+                print(f"--- TOOL CALL: {tc.function.name}({args})")
+                func = TOOL_FUNCTIONS.get(tc.function.name)
+                try:
+                    result = func(**args) if func else {"error": f"Unknown tool {tc.function.name}"}
+                except TypeError as e:
+                    result = {"error": f"Invalid arguments for {tc.function.name}: {e}"}
+
             print(f"--- TOOL RESULT: {result}")
             messages.append(
                 {"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)}
