@@ -4,11 +4,13 @@ import json
 import os
 import re
 import sys
+import time
 from collections import Counter
 
 from dotenv import load_dotenv
 from groq import BadRequestError, Groq
 
+from rag import get_cache_stats
 from tools import TOOL_FUNCTIONS, TOOLS
 
 load_dotenv()
@@ -26,15 +28,19 @@ Available tools and when to use them:
 - lookup_order_status(order_id): Look up shipping status, ETA, delivery_date, carrier, amount, and payment_status.
 - lookup_customer(email): Look up a customer's name, tier, and order_ids when an order_id is missing or customer context helps.
 - check_refund_eligibility(order_id): Check if an order is eligible for a refund.
-- escalate_to_human(reason): Escalate to a human specialist for low-confidence, vague, angry, legal-threat, or contradictory tickets.
+- search_policy_docs(query, top_k=3): Search local policy documents (refund, shipping, returns, billing, warranty, escalation).
+- escalate_to_human(reason): Escalate to a human specialist for low-confidence, vague, angry, legal-threat, contradictory, or uncovered policy tickets.
 
 Rules and boundaries:
-1. Never invent or guess order, shipping, or customer facts, or store policies, return addresses, fees, or features (such as gift wrapping) not returned by tools. Only cite facts returned by tools. If a general policy/feature question cannot be verified with tools, state that clearly and call escalate_to_human.
-2. Never promise or approve a refund. Only draft a polite reply stating what our records/eligibility check show.
-3. Always call lookup_order_status and check_refund_eligibility before replying about a refund.
-4. If no order ID is given and the customer is not asking to look up their account, ask the customer for the order ID instead of guessing.
-5. For vague, angry, legal-threat, or contradictory tickets, call escalate_to_human and set confidence to "low".
-6. Once you have all needed facts, stop calling tools and write your final assistant message as a raw object with keys "category" ("billing", "shipping", "bug", or "other"), "reply" (drafted reply text), and "confidence" ("high", "medium", or "low"). Never invoke a tool named "json" or "JSON"."""
+1. Never invent or guess order, shipping, or customer facts, or store policies, return addresses, fees, or features not returned by tools. Only cite facts returned by tools.
+2. Call search_policy_docs before drafting any reply that mentions a refund, deadline, delivery time, fee, or any policy rule. Use ONLY retrieved text for policy claims; never state a policy rule from memory.
+3. If search_policy_docs returns nothing relevant ("no relevant policy found") or the docs do not cover the question, state clearly that you cannot confirm the policy, and call escalate_to_human or ask the customer to wait for a human agent. Never invent a rule.
+4. Never promise or approve a refund. Only draft a polite reply stating what our records/eligibility check and retrieved policy show.
+5. Always call lookup_order_status and check_refund_eligibility before replying about a refund.
+6. If no order ID is given and the customer is not asking to look up their account or a general policy, ask the customer for the order ID instead of guessing. Only call lookup_customer when order_id is missing or you specifically need customer tier/history.
+7. Only call classify_ticket_category when the category is genuinely ambiguous; for clear tickets, set the category directly in your final JSON to save tool rounds.
+8. For vague, angry, legal-threat, or contradictory tickets, call escalate_to_human and set confidence to "low".
+9. Once you have all needed facts, stop calling tools and write your final assistant message as a raw JSON object with keys "category" ("billing", "shipping", "bug", or "other"), "reply" (drafted reply text), "confidence" ("high", "medium", or "low"), and "sources" (list of cited chunk IDs like ["refund_policy.txt#chunk0"], or [] if none). Never invoke a tool named "json" or "JSON"."""
 
 
 def parse_final_json(raw: str) -> dict:
@@ -46,10 +52,13 @@ def parse_final_json(raw: str) -> dict:
     try:
         parsed = json.loads(text)
         if isinstance(parsed, dict):
+            raw_sources = parsed.get("sources") or []
+            sources = [str(s) for s in raw_sources] if isinstance(raw_sources, list) else []
             return {
                 "category": str(parsed.get("category", "other")).lower(),
                 "reply": str(parsed.get("reply", "")),
                 "confidence": str(parsed.get("confidence", "low")).lower(),
+                "sources": sources,
             }
     except json.JSONDecodeError:
         pass
@@ -57,6 +66,7 @@ def parse_final_json(raw: str) -> dict:
         "category": "other",
         "reply": raw.strip() if raw else "Unable to draft reply (invalid model output).",
         "confidence": "low",
+        "sources": [],
     }
 
 
@@ -169,7 +179,15 @@ def triage_ticket(client: Groq, ticket: dict) -> dict:
                     except TypeError as exc:
                         result = {"error": f"Invalid arguments for {name}: {exc}"}
 
-            print(f"  [Round {round_num}] TOOL CALL: {name}({args}) -> {result}")
+            if name == "search_policy_docs" and isinstance(result, dict):
+                chunks = result.get("results", [])
+                note = result.get("note")
+                print(f"  [Round {round_num}] TOOL CALL: {name}({args}) -> {len(chunks)} chunk(s)" + (f" ({note})" if note else ""))
+                for ch in chunks:
+                    snippet = ch["text"].replace("\n", " ")[:120]
+                    print(f"    - {ch['source']}#{ch['chunk_id']} (score={ch['score']}): {snippet}...")
+            else:
+                print(f"  [Round {round_num}] TOOL CALL: {name}({args}) -> {result}")
             messages.append(
                 {"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)}
             )
@@ -180,6 +198,7 @@ def triage_ticket(client: Groq, ticket: dict) -> dict:
             "category": "other",
             "reply": "Escalated: reached maximum tool-calling rounds without a final response.",
             "confidence": "low",
+            "sources": [],
         }
 
     result_entry = {
@@ -187,6 +206,7 @@ def triage_ticket(client: Groq, ticket: dict) -> dict:
         "subject": subject,
         "category": final_data["category"],
         "tools_called": tools_called,
+        "sources": final_data.get("sources", []),
         "confidence": final_data["confidence"],
         "reply": final_data["reply"],
         "escalated": escalated,
@@ -194,11 +214,12 @@ def triage_ticket(client: Groq, ticket: dict) -> dict:
         "status": "cap_hit" if cap_hit else "completed",
     }
 
-    print(f"  Category    : {result_entry['category']}")
-    print(f"  Tools Called: {', '.join(tools_called) if tools_called else 'none'}")
-    print(f"  Confidence  : {result_entry['confidence']}")
-    print(f"  Status      : {result_entry['status']}")
-    print(f"  Draft Reply : {result_entry['reply']}")
+    print(f"  Category     : {result_entry['category']}")
+    print(f"  Tools Called : {', '.join(tools_called) if tools_called else 'none'}")
+    print(f"  Sources Cited: {', '.join(result_entry['sources']) if result_entry['sources'] else 'none'}")
+    print(f"  Confidence   : {result_entry['confidence']}")
+    print(f"  Status       : {result_entry['status']}")
+    print(f"  Draft Reply  : {result_entry['reply']}")
     return result_entry
 
 
@@ -207,16 +228,22 @@ def print_summary(results: list[dict]) -> None:
     tool_counts = Counter(t for r in results for t in r["tools_called"])
     escalated_count = sum(1 for r in results if r["escalated"])
     cap_hit_count = sum(1 for r in results if r["cap_hit"])
+    rag_used_count = sum(1 for r in results if "search_policy_docs" in r["tools_called"])
+    cited_count = sum(1 for r in results if r.get("sources"))
+    cache_stats = get_cache_stats()
 
-    print("\n" + "=" * 50)
+    print("\n" + "=" * 55)
     print("TRIAGE SUMMARY")
-    print("=" * 50)
-    print(f"Total tickets    : {len(results)}")
-    print(f"Escalated        : {escalated_count}")
-    print(f"Cap hit          : {cap_hit_count}")
-    print("Category counts  :", dict(cat_counts))
-    print("Tool usage counts:", dict(tool_counts))
-    print("=" * 50)
+    print("=" * 55)
+    print(f"Total tickets         : {len(results)}")
+    print(f"Escalated             : {escalated_count}")
+    print(f"Cap hit               : {cap_hit_count}")
+    print(f"search_policy_docs    : {rag_used_count} ticket(s)")
+    print(f"Tickets with citations: {cited_count}")
+    print(f"RAG cache stats       : {cache_stats}")
+    print("Category counts       :", dict(cat_counts))
+    print("Tool usage counts     :", dict(tool_counts))
+    print("=" * 55)
 
 
 def main() -> None:
@@ -236,8 +263,12 @@ def main() -> None:
         if not tickets:
             sys.exit(f"Ticket {args.ticket} not found in tickets.json.")
 
-    client = Groq(api_key=api_key)
-    results = [triage_ticket(client, t) for t in tickets]
+    client = Groq(api_key=api_key, max_retries=0)
+    results = []
+    for idx, t in enumerate(tickets):
+        if idx > 0:
+            time.sleep(35)
+        results.append(triage_ticket(client, t))
 
     print_summary(results)
     with open("results.json", "w", encoding="utf-8") as f:

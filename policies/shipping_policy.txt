@@ -1,0 +1,17 @@
+TicketPilot Shipping Policy
+
+1. Standard Delivery Estimates:
+   - Metro and tier-1 cities: 2 to 4 business days from dispatch.
+   - Other domestic regions: 4 to 7 business days from dispatch.
+   - Orders in "processing" status typically ship within 24 to 48 hours.
+
+2. Tracking Updates:
+   - Carrier tracking numbers (BlueDart, Delhivery, DTDC, Ecom Express) become active within 12 hours of dispatch.
+
+3. Delayed Shipments:
+   - If an order has passed its estimated delivery date (ETA) by more than 2 business days without a delivery scan, support should open a carrier trace with the shipping partner.
+   - Customers should be asked to wait up to 48 hours for the carrier trace update before a replacement is considered.
+
+4. Lost Parcels:
+   - A parcel is declared lost if there are no tracking updates for 7 consecutive calendar days past the ETA.
+   - Once confirmed lost by the carrier, TicketPilot issues either a free replacement shipment or a full refund to the original payment method.

@@ -1,0 +1,13 @@
+TicketPilot Billing Policy
+
+1. Duplicate / Double Charges:
+   - If a customer reports two identical charges for a single order, support must verify the order's payment_status and amount first.
+   - Pending bank authorizations usually drop off automatically within 3 to 5 business days.
+   - If two settled transactions appear on the customer's bank statement, ask the customer for transaction reference IDs or a redacted statement screenshot so finance can reverse the duplicate charge within 5 business days.
+
+2. Payment Failures:
+   - Failed checkout attempts (including HTTP 500 or app crashes) that show "unpaid" in our system do not result in a completed order. Any temporary hold is automatically released by the card issuer within 3 to 5 business days.
+
+3. Invoices and Fee Discrepancies:
+   - Order totals include applicable taxes and standard shipping shown at checkout.
+   - If an invoice shows an unexpected fee not matching our order record, request the invoice PDF or screenshot for finance review.

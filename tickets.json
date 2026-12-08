@@ -89,5 +89,19 @@
     "body": "Hi, I forgot my order number. Could you look up my account and tell me the status of my latest order?",
     "customer_email": "ravi@example.com",
     "order_id": null
+  },
+  {
+    "id": "T014",
+    "subject": "Damaged item received in order A129",
+    "body": "My order A129 arrived damaged with a cracked casing. What is your policy on damaged items and how can I get a replacement or refund?",
+    "customer_email": "priya@example.com",
+    "order_id": "A129"
+  },
+  {
+    "id": "T015",
+    "subject": "Gift cards and price matching policy",
+    "body": "Do you sell electronic gift cards, and do you offer price matching if I found the same product cheaper on another store?",
+    "customer_email": "asha@example.com",
+    "order_id": null
   }
 ]

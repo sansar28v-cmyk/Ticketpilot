@@ -3,6 +3,7 @@ import re
 from datetime import date
 
 from data import CUSTOMERS, ORDERS, REFERENCE_DATE
+from rag import search_policy_docs
 
 
 def lookup_order_status(order_id: str) -> dict:
@@ -89,6 +90,7 @@ TOOL_FUNCTIONS = {
     "classify_ticket_category": classify_ticket_category,
     "check_refund_eligibility": check_refund_eligibility,
     "escalate_to_human": escalate_to_human,
+    "search_policy_docs": search_policy_docs,
 }
 
 TOOLS = [
@@ -159,6 +161,21 @@ TOOLS = [
                     "reason": {"type": "string", "description": "Brief explanation of why human escalation is needed"}
                 },
                 "required": ["reason"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_policy_docs",
+            "description": "Search TicketPilot's local policy documents (refund, shipping, returns, billing, warranty, escalation) by semantic similarity. Always call this before stating any policy rule, deadline, delivery estimate, or fee.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Natural-language search query describing the policy question"},
+                    "top_k": {"type": "integer", "description": "Maximum number of policy chunks to return (default 3)", "default": 3},
+                },
+                "required": ["query"],
             },
         },
     },

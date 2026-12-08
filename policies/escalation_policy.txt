@@ -1,0 +1,12 @@
+TicketPilot Escalation Policy
+
+1. Mandatory Human Escalation Triggers:
+   - Any ticket containing legal threats, mentions of lawyers, consumer court, or regulatory complaints.
+   - Any ticket with contradictory claims, missing critical details (vague complaints with no order ID), or abusive/angry language.
+   - Repeated delivery or billing failures (2 or more failed attempts on the same order).
+   - High-value orders exceeding Rs. 3,500 (or $3,500) that involve a dispute, loss, or damage claim.
+   - Any policy or product question that is not covered by our documented policy knowledge base.
+
+2. Escalation SLA:
+   - Escalated tickets are routed to a senior human support specialist.
+   - Initial human specialist response SLA is within 4 business hours (24 hours on weekends).

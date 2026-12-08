@@ -122,3 +122,86 @@ Saved full results to results.json.
   1. **BEFORE**: In `tools.py`, substring matching (`"app" in "gift wrapping"`) misclassified `T008` as `bug`, and `agent.py` hallucinated store policy details (*"Yes, we do offer gift wrapping (for an additional fee) in the My Orders section"*), even though no tool provides store-policy data.
   2. **FIX**: Updated `classify_ticket_category` in `tools.py` to use word-boundary regex (`\b...\b`), and updated `SYSTEM_PROMPT` Rule 1 in `agent.py` to forbid inventing store policies, fees, or features not returned by tools and to call `escalate_to_human` when a general policy question cannot be verified.
   3. **AFTER**: `classify_ticket_category` returns `{'category': 'other'}`, the agent calls `escalate_to_human`, and the drafted reply honestly states it is checking policies and a team member will follow up without inventing any facts.
+
+---
+
+# TicketPilot - Week 3: RAG Policy Knowledge Base
+
+Week 3 adds local retrieval-augmented generation (RAG) over concrete policy documents in `policies/`, exposed to the triage agent as the `search_policy_docs` tool.
+
+## Policy Knowledge Base (`policies/`)
+
+| File | Coverage |
+| :--- | :--- |
+| `refund_policy.txt` | 30-day physical refund window, cancelled/paid orders, damaged items (7 days), digital goods, 5–7 business day processing |
+| `shipping_policy.txt` | Domestic delivery estimates (2–4 / 4–7 business days), 12h tracking activation, delayed shipment trace, 7-day lost parcel rule |
+| `escalation_policy.txt` | Legal threats, vague/angry/contradictory tickets, repeated failures, high-value disputes (> Rs. 3,500), uncovered policies |
+| `billing_policy.txt` | Duplicate/double charges, failed checkout holds, invoice/fee discrepancies |
+| `returns_policy.txt` | Return initiation, unused/original packaging, free pickup for damaged items vs. Rs. 99 fee for size/fit returns |
+| `warranty_policy.txt` | 12-month electronics warranty and post-30-day defective item handling |
+
+*(Gift cards and price matching are intentionally omitted to test "no relevant policy found" behavior.)*
+
+## How Local RAG Works (`rag.py`)
+
+1. **Chunking (`chunk_text`)**: Splits each `.txt` document on paragraph boundaries into ~200–400 word chunks (small docs stay as `chunk0`), tagging each with `source` and `chunk_id`.
+2. **Local Embeddings (`fastembed`)**: Uses `BAAI/bge-small-en-v1.5` (384-dim) locally—since Groq has no embeddings API.
+3. **SHA-256 Cache (`embeddings.json`)**: Hashes each chunk's text with SHA-256 and stores its vector in `embeddings.json`. Re-runs load existing vectors from cache and embed only new/changed chunks.
+4. **Cosine Search (`search_policy_docs`)**: Embeds the query, computes cosine similarity against all cached chunks, returns the top `k` (`default=3`) above `MIN_SCORE = 0.68`, or `{"results": [], "note": "no relevant policy found"}`.
+
+## Retrieval Inside the Tool-Calling Loop
+
+1. `agent.py` receives the ticket and runs the multi-round tool loop (`MAX_TOOL_ROUNDS = 5`).
+2. For order/policy questions, the model calls `lookup_order_status` / `check_refund_eligibility` and `search_policy_docs(query)`.
+3. `agent.py` logs truncated retrieved chunks (`source#chunk_id`, `score`, snippet) and passes them back as a `tool` message.
+4. The model drafts a reply grounded only in tool outputs and returns JSON:
+   `{"category": "...", "reply": "...", "confidence": "high|medium|low", "sources": ["refund_policy.txt#chunk0"]}`
+
+## How to Run
+
+```bash
+python rag.py                    # build/verify embeddings.json cache and test sample queries
+python agent.py --ticket T001    # triage a single ticket with RAG citations
+python agent.py --ticket T015    # test uncovered policy ("no relevant policy found")
+python agent.py                  # triage all tickets in tickets.json
+```
+
+## Sample Output & Cache Behavior (Real Run)
+
+**Cache verification (`python rag.py`):**
+```text
+[RAG Cache] Loaded 0 chunks from cache, newly embedded 6 chunks (total 6).
+...
+[RAG Cache] Loaded 6 chunks from cache, newly embedded 0 chunks (total 6).
+```
+
+**Cited refund reply (`T001`):**
+```text
+=== [T001] Refund request for order A125 ===
+  [Round 1] TOOL CALL: lookup_order_status({'order_id': 'A125'}) -> {'found': True, 'order_id': 'A125', 'status': 'delivered', ...}
+  [Round 2] TOOL CALL: check_refund_eligibility({'order_id': 'A125'}) -> {'eligible': True, 'reason': 'Order A125 was delivered on 2026-12-01 (7 days ago, within 30-day window).'}
+[RAG Cache] Loaded 6 chunks from cache, newly embedded 0 chunks (total 6).
+  [Round 3] TOOL CALL: search_policy_docs({'query': 'refund eligibility after delivery within 30 days policy', 'top_k': 3}) -> 3 chunk(s)
+    - refund_policy.txt#chunk0 (score=0.7962): TicketPilot Refund Policy  1. Eligibility Window (Physical Items): ...
+    - returns_policy.txt#chunk0 (score=0.7137): TicketPilot Returns Policy  1. How to Initiate a Return: ...
+  Category     : billing
+  Tools Called : lookup_order_status, check_refund_eligibility, search_policy_docs
+  Sources Cited: refund_policy.txt#chunk0, returns_policy.txt#chunk0
+  Confidence   : high
+  Status       : completed
+```
+
+**Uncovered policy (`T015` — gift cards & price matching):**
+```text
+=== [T015] Gift cards and price matching policy ===
+[RAG Cache] Loaded 6 chunks from cache, newly embedded 0 chunks (total 6).
+  [Round 1] TOOL CALL: search_policy_docs({'query': 'electronic gift cards policy price matching policy', 'top_k': 5}) -> 0 chunk(s) (no relevant policy found)
+    [ESCALATION LOG] Escalated to human agent: Policy documents for electronic gift cards and price matching not found; need human to provide accurate response.
+  [Round 2] TOOL CALL: escalate_to_human(...) -> {'escalated': True, ...}
+  Category     : other
+  Tools Called : search_policy_docs, escalate_to_human
+  Sources Cited: none
+  Confidence   : low
+  Status       : completed
+  Draft Reply  : Thank you for reaching out. I’m unable to locate a specific policy regarding electronic gift cards or price‑matching. I’ll forward your question to a human specialist who can provide the correct information.
+```

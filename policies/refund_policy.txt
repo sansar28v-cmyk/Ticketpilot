@@ -1,0 +1,19 @@
+TicketPilot Refund Policy
+
+1. Eligibility Window (Physical Items):
+   - Physical orders delivered within 30 calendar days of the request date are eligible for a full refund, provided the item is unused and in original condition.
+   - Orders delivered more than 30 calendar days ago are outside the 30-day refund window and are not eligible for a refund.
+
+2. Cancelled and Unshipped Orders:
+   - Orders with status "cancelled" and payment_status "paid" are automatically eligible for a full refund.
+   - Orders that are still in transit (status "processing", "shipped", or "out_for_delivery") are not eligible for a refund until they have been delivered.
+
+3. Damaged or Defective Items:
+   - Items that arrive damaged or defective must be reported within 7 calendar days of delivery with photo evidence.
+   - Verified damaged items qualify for either a free replacement or a 100% refund, including return shipping.
+
+4. Digital vs. Physical Goods:
+   - Digital downloads, software licenses, and e-books are non-refundable once downloaded or redeemed, unless proven defective.
+
+5. Refund Processing Time:
+   - Approved refunds are issued to the original payment method within 5 to 7 business days after the returned item passes inspection (or immediately for cancelled paid orders).
