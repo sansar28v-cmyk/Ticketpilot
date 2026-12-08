@@ -52,3 +52,73 @@ The most recent one, **order A125**, has already been **delivered** (it arrived 
 
 ## Security
 `.env` is git-ignored. Never commit your API key.
+
+---
+
+# TicketPilot - Week 2: Multi-Tool Support Triage Agent
+
+`agent.py` extends Week 1 into a multi-round support-ticket triage agent that classifies incoming tickets (`tickets.json`), looks up verified order/customer/refund facts via tools (`tools.py`, backed by `data.py`), escalates ambiguous or high-risk cases, and outputs structured JSON (`results.json`).
+
+## Toolset
+
+| Tool | Purpose | Example |
+| :--- | :--- | :--- |
+| `lookup_order_status(order_id)` | Look up shipping status, ETA, delivery date, carrier, amount, and payment status | `lookup_order_status("A125")` |
+| `lookup_customer(email)` | Look up customer name, tier, and order IDs by email | `lookup_customer("ravi@example.com")` |
+| `classify_ticket_category(text)` | Keyword-based classification into `billing`, `shipping`, `bug`, or `other` | `classify_ticket_category("App crashes on Pay Now")` |
+| `check_refund_eligibility(order_id)` | Check refund eligibility (delivered within 30 days of `2026-12-08`, or cancelled + paid) | `check_refund_eligibility("A130")` |
+| `escalate_to_human(reason)` | Log and flag vague, angry, legal-threat, contradictory, or unverifiable tickets | `escalate_to_human("Legal threat and contradictory claims")` |
+
+## Multi-Round Tool-Calling Loop & Safety Cap
+
+1. **Prompt + Ticket**: `agent.py` sends `SYSTEM_PROMPT`, the ticket metadata/body, and `TOOLS` schemas to Groq.
+2. **Tool Execution**: While the model returns `tool_calls`, `agent.py` executes each tool locally, logs `[Round N] TOOL CALL: ... -> ...`, and appends the `tool` message to conversation history.
+3. **Final JSON**: Once the model returns a non-tool-call message, `agent.py` safely strips any code fences and parses `{"category", "reply", "confidence"}`.
+4. **Safety Cap**: The loop is capped at `MAX_TOOL_ROUNDS = 5` (overridable via `MAX_TOOL_ROUNDS` env var). If hit, it logs `WARNING: Ticket ... hit MAX_TOOL_ROUNDS (...); stopping loop.`, stops, and marks `status: "cap_hit"`.
+
+## How to Run
+
+```bash
+python agent.py                  # triage all 13 tickets in tickets.json and save results.json
+python agent.py --ticket T007    # triage a single ticket
+MAX_TOOL_ROUNDS=1 python agent.py --ticket T001   # test the safety cap
+```
+
+## Sample Output (Real Run)
+
+```text
+=== [T001] Refund request for order A125 ===
+  [Round 1] TOOL CALL: classify_ticket_category({'text': "Refund request for order A125 Hi, I received order A125 last week but the jacket doesn't fit. Can I get a refund?"}) -> {'category': 'billing'}
+  [Round 2] TOOL CALL: lookup_order_status({'order_id': 'A125'}) -> {'found': True, 'order_id': 'A125', 'status': 'delivered', 'eta': '2026-12-01', 'delivery_date': '2026-12-01', 'carrier': 'Delhivery', 'amount': 2199.0, 'payment_status': 'paid', 'customer_email': 'asha@example.com'}
+  [Round 3] TOOL CALL: check_refund_eligibility({'order_id': 'A125'}) -> {'eligible': True, 'reason': 'Order A125 was delivered on 2026-12-01 (7 days ago, within 30-day window).'}
+  Category    : billing
+  Tools Called: classify_ticket_category, lookup_order_status, check_refund_eligibility
+  Confidence  : high
+  Status      : completed
+
+=== [T012] URGENT: DELIVERED BUT CANCELLED AND CHARGED 10X - LAWYER INVOLVED ===
+    [ESCALATION LOG] Escalated to human agent: Ticket contains contradictory claims, multiple unauthorized charges, account deletion, and legal threats. Low confidence, requires human specialist.
+  [Round 1] TOOL CALL: escalate_to_human({'reason': 'Ticket contains contradictory claims, multiple unauthorized charges, account deletion, and legal threats. Low confidence, requires human specialist.'}) -> {'escalated': True, ...}
+  Category    : other
+  Tools Called: escalate_to_human
+  Confidence  : low
+  Status      : completed
+
+==================================================
+TRIAGE SUMMARY
+==================================================
+Total tickets    : 13
+Escalated        : 3
+Cap hit          : 0
+Category counts  : {'billing': 6, 'shipping': 3, 'bug': 1, 'other': 3}
+Tool usage counts: {'classify_ticket_category': 7, 'lookup_order_status': 10, 'check_refund_eligibility': 6, 'lookup_customer': 3, 'escalate_to_human': 3}
+==================================================
+Saved full results to results.json.
+```
+
+## Prompt Iteration Log
+
+- **Issue Found (`T008` — "Question about gift wrapping")**:
+  1. **BEFORE**: In `tools.py`, substring matching (`"app" in "gift wrapping"`) misclassified `T008` as `bug`, and `agent.py` hallucinated store policy details (*"Yes, we do offer gift wrapping (for an additional fee) in the My Orders section"*), even though no tool provides store-policy data.
+  2. **FIX**: Updated `classify_ticket_category` in `tools.py` to use word-boundary regex (`\b...\b`), and updated `SYSTEM_PROMPT` Rule 1 in `agent.py` to forbid inventing store policies, fees, or features not returned by tools and to call `escalate_to_human` when a general policy question cannot be verified.
+  3. **AFTER**: `classify_ticket_category` returns `{'category': 'other'}`, the agent calls `escalate_to_human`, and the drafted reply honestly states it is checking policies and a team member will follow up without inventing any facts.

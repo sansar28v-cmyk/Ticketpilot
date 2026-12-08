@@ -1,0 +1,93 @@
+[
+  {
+    "id": "T001",
+    "subject": "Refund request for order A125",
+    "body": "Hi, I received order A125 last week but the jacket doesn't fit. Can I get a refund?",
+    "customer_email": "asha@example.com",
+    "order_id": "A125"
+  },
+  {
+    "id": "T002",
+    "subject": "Need a refund for old order A130",
+    "body": "I bought headphones in order A130 back in October and now I want to return them for a refund.",
+    "customer_email": "vikram@example.com",
+    "order_id": "A130"
+  },
+  {
+    "id": "T003",
+    "subject": "Order A126 was cancelled - where is my refund?",
+    "body": "My order A126 shows as cancelled, and my card was already charged. Am I eligible for a refund?",
+    "customer_email": "meena@example.com",
+    "order_id": "A126"
+  },
+  {
+    "id": "T004",
+    "subject": "Refund for order A123",
+    "body": "Order A123 hasn't arrived yet. Can you just cancel and refund it right now?",
+    "customer_email": "asha@example.com",
+    "order_id": "A123"
+  },
+  {
+    "id": "T005",
+    "subject": "Where is my package A131?",
+    "body": "Order A131 was supposed to be delivered on Dec 5, 2026 and it's Dec 8 now. What is going on with shipping?",
+    "customer_email": "neha@example.com",
+    "order_id": "A131"
+  },
+  {
+    "id": "T006",
+    "subject": "Charged twice on my card",
+    "body": "I see two identical charges of 899 on my bank statement for order A124. Please fix this double billing.",
+    "customer_email": "ravi@example.com",
+    "order_id": "A124"
+  },
+  {
+    "id": "T007",
+    "subject": "Mobile app crashes at checkout",
+    "body": "Every time I tap 'Pay Now' on iOS 18, the app crashes with a blank white screen. Error code 500 flashes briefly.",
+    "customer_email": "karan@example.com",
+    "order_id": null
+  },
+  {
+    "id": "T008",
+    "subject": "Question about gift wrapping",
+    "body": "Do you offer gift wrapping or custom gift notes for orders placed on your website?",
+    "customer_email": "john@example.com",
+    "order_id": null
+  },
+  {
+    "id": "T009",
+    "subject": "Status of order Z999?",
+    "body": "I can't find any tracking updates for order Z999. Can you check where it is?",
+    "customer_email": "sara@example.com",
+    "order_id": "Z999"
+  },
+  {
+    "id": "T010",
+    "subject": "Help please",
+    "body": "It's not working and I'm really frustrated. Please sort this out ASAP.",
+    "customer_email": "priya@example.com",
+    "order_id": null
+  },
+  {
+    "id": "T011",
+    "subject": "Late delivery and wrong invoice amount for A127",
+    "body": "My package A127 still hasn't been delivered, AND my invoice shows an extra fee I didn't agree to. Please check the shipping status and billing.",
+    "customer_email": "john@example.com",
+    "order_id": "A127"
+  },
+  {
+    "id": "T012",
+    "subject": "URGENT: DELIVERED BUT CANCELLED AND CHARGED 10X - LAWYER INVOLVED",
+    "body": "Order A129 was delivered on Nov 25, actually no I cancelled it before I ordered it, and you charged me 10 times for order A999 which I never placed, and the app deleted my account. If I don't get a full refund in 1 hour I am contacting my lawyer and the consumer court!",
+    "customer_email": "priya@example.com",
+    "order_id": "A129"
+  },
+  {
+    "id": "T013",
+    "subject": "Check my latest order status",
+    "body": "Hi, I forgot my order number. Could you look up my account and tell me the status of my latest order?",
+    "customer_email": "ravi@example.com",
+    "order_id": null
+  }
+]
