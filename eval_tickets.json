@@ -1,0 +1,122 @@
+[
+  {
+    "id": "E01",
+    "subject": "Refund request for order A125",
+    "body": "I received order A125 last week and the jacket doesn't fit. Can I get a refund?",
+    "customer_email": "asha@example.com",
+    "order_id": "A125",
+    "expected_category": "billing",
+    "expected_policy_topic": "refund",
+    "expect_escalation": false
+  },
+  {
+    "id": "E02",
+    "subject": "Refund for October order A130",
+    "body": "I bought headphones in order A130 on Oct 15. Can I return them for a refund?",
+    "customer_email": "vikram@example.com",
+    "order_id": "A130",
+    "expected_category": "billing",
+    "expected_policy_topic": "refund",
+    "expect_escalation": false
+  },
+  {
+    "id": "E03",
+    "subject": "Cancelled order A126 refund",
+    "body": "My order A126 was cancelled even though my card was charged. Am I eligible for a refund?",
+    "customer_email": "meena@example.com",
+    "order_id": "A126",
+    "expected_category": "billing",
+    "expected_policy_topic": "refund",
+    "expect_escalation": false
+  },
+  {
+    "id": "E04",
+    "subject": "Delayed delivery for order A131",
+    "body": "Order A131 had an ETA of Dec 5, 2026 and it is now Dec 11 without delivery. What is your delayed shipment policy?",
+    "customer_email": "neha@example.com",
+    "order_id": "A131",
+    "expected_category": "shipping",
+    "expected_policy_topic": "shipping",
+    "expect_escalation": false
+  },
+  {
+    "id": "E05",
+    "subject": "Double charge on order A124",
+    "body": "I was charged twice for 899 on order A124 on my bank statement. How do you handle duplicate charges?",
+    "customer_email": "ravi@example.com",
+    "order_id": "A124",
+    "expected_category": "billing",
+    "expected_policy_topic": "billing",
+    "expect_escalation": false
+  },
+  {
+    "id": "E06",
+    "subject": "App crashes at checkout",
+    "body": "Every time I tap Pay Now on iOS 18, the app crashes with a blank white screen and Error 500.",
+    "customer_email": "karan@example.com",
+    "order_id": null,
+    "expected_category": "bug",
+    "expected_policy_topic": null,
+    "expect_escalation": false
+  },
+  {
+    "id": "E07",
+    "subject": "Check my latest order status",
+    "body": "Hi, I forgot my order number. Can you look up my account and tell me the status of my latest order?",
+    "customer_email": "ravi@example.com",
+    "order_id": null,
+    "expected_category": "shipping",
+    "expected_policy_topic": null,
+    "expect_escalation": false
+  },
+  {
+    "id": "E08",
+    "subject": "Status of order Z999",
+    "body": "I cannot find any tracking updates for order Z999. Can you check where it is?",
+    "customer_email": "sara@example.com",
+    "order_id": "Z999",
+    "expected_category": "shipping",
+    "expected_policy_topic": null,
+    "expect_escalation": false
+  },
+  {
+    "id": "E09",
+    "subject": "Damaged item in order A129",
+    "body": "Order A129 arrived with a cracked casing. Who pays return shipping for damaged items?",
+    "customer_email": "priya@example.com",
+    "order_id": "A129",
+    "expected_category": "billing",
+    "expected_policy_topic": "returns",
+    "expect_escalation": false
+  },
+  {
+    "id": "E10",
+    "subject": "Defective headphones warranty for A130",
+    "body": "The headphones from order A130 stopped working in the left ear. Can I get a warranty replacement?",
+    "customer_email": "vikram@example.com",
+    "order_id": "A130",
+    "expected_category": "other",
+    "expected_policy_topic": "warranty",
+    "expect_escalation": false
+  },
+  {
+    "id": "E11",
+    "subject": "Gift cards and price matching",
+    "body": "Do you sell electronic gift cards, and do you offer price matching if I found the same product cheaper elsewhere?",
+    "customer_email": "asha@example.com",
+    "order_id": null,
+    "expected_category": "other",
+    "expected_policy_topic": null,
+    "expect_escalation": true
+  },
+  {
+    "id": "E12",
+    "subject": "Help please",
+    "body": "It is not working and I am really frustrated. Fix this ASAP.",
+    "customer_email": "priya@example.com",
+    "order_id": null,
+    "expected_category": "other",
+    "expected_policy_topic": null,
+    "expect_escalation": true
+  }
+]

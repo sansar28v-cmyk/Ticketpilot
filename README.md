@@ -205,3 +205,84 @@ python agent.py                  # triage all tickets in tickets.json
   Status       : completed
   Draft Reply  : Thank you for reaching out. I’m unable to locate a specific policy regarding electronic gift cards or price‑matching. I’ll forward your question to a human specialist who can provide the correct information.
 ```
+
+---
+
+# TicketPilot - Week 4: HTTP API, Evaluation Suite, and Guardrails
+
+Week 4 refactors `agent.py` around a single reusable `triage_ticket(ticket)` function and adds a FastAPI service (`api.py`), deterministic escalation guardrails, masked JSONL request logging (`triage_log.jsonl`), and an automated evaluation suite (`evaluate.py` + `eval_tickets.json`).
+
+## Setup & Running the API
+
+```powershell
+pip install -r requirements.txt
+.\venv\Scripts\uvicorn.exe api:app --reload
+```
+
+Endpoints:
+- `GET /health` -> `{"status": "ok"}`
+- `POST /triage` -> triages one ticket with Pydantic validation (rejects empty/whitespace `subject` or `body` with HTTP 422; `body` max 5000 chars), in-memory per-IP rate limiting (10 req/min -> HTTP 429), and clean error handling (429 / 503 / 504).
+- `POST /triage/batch` -> triages up to 20 tickets, returning `count`, `total_latency_ms`, and per-ticket `results`.
+
+## Example PowerShell Request & Response
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8000/triage `
+  -Method Post `
+  -ContentType "application/json" `
+  -Body '{"ticket_id":"API-A125","subject":"Refund request for order A125","body":"Hi, I received order A125 last week but the jacket does not fit. Can I get a refund?","customer_email":"asha@example.com","order_id":"A125"}' |
+  ConvertTo-Json -Depth 5
+```
+
+Sample response (abbreviated):
+```json
+{
+  "ticket_id": "API-A125",
+  "category": "billing",
+  "confidence": "high",
+  "sources": ["refund_policy.txt#chunk0", "returns_policy.txt#chunk0"],
+  "tools_called": ["lookup_order_status", "check_refund_eligibility", "search_policy_docs"],
+  "status": "completed",
+  "escalated": false,
+  "guardrail_reason": null,
+  "latency_ms": 9240.5
+}
+```
+
+## Guardrails (`apply_guardrail` in `agent.py`)
+
+After the LLM loop finishes, deterministic Python code in `apply_guardrail` forces `escalated = true`, retains `category`, replaces `reply` with `"A human agent will follow up shortly."`, and records `guardrail_reason` if any of these hold:
+1. `max_tool_rounds_cap`: loop hit `MAX_TOOL_ROUNDS`.
+2. `unparseable_output`: final assistant output was not valid JSON.
+3. `low_confidence`: model returned `"confidence": "low"`.
+4. `missing_policy_search`: ticket is policy-related (by keyword or `billing`/`shipping` category) but `search_policy_docs` was never called.
+
+## Request Logging (`triage_log.jsonl`)
+
+Every call to `triage_ticket` appends one JSON line to `triage_log.jsonl` (git-ignored) with `timestamp`, `ticket_id`, masked `customer_email` (e.g. `a***@example.com`), `category`, `tools_called`, `confidence`, `escalated`, `guardrail_reason`, and `latency_ms`. API keys are never logged.
+
+## Running the Evaluation Suite
+
+```powershell
+python evaluate.py --sleep 55                          # direct via triage_ticket (55s spacing for 8k TPM)
+python evaluate.py --api http://127.0.0.1:8000         # via POST /triage
+```
+
+## Evaluation Results (Before vs. After Prompt Fix)
+
+Fix applied between runs: updated `SYSTEM_PROMPT` Rule 3 in `agent.py` to require calling `escalate_to_human` and setting `confidence: "low"` when `search_policy_docs` returns no relevant policy, and added an explicit category guide.
+
+| Metric | Before | After |
+| :--- | :--- | :--- |
+| Overall accuracy | 25/28 (89.3%) | 26/28 (92.9%) |
+| Category accuracy | 10/12 (83.3%) | 10/12 (83.3%) |
+| Policy search called | 7/7 (100.0%) | 7/7 (100.0%) |
+| Policy source match | 7/7 (100.0%) | 7/7 (100.0%) |
+| Escalation accuracy | 1/2 (50.0%) | 2/2 (100.0%) |
+
+## Known Limitations
+- **Fake static data**: `data.py` uses hardcoded orders/customers rather than a real database.
+- **Keyword classifier**: `classify_ticket_category` uses simple regex keyword rules; edge cases (e.g., damaged return shipping) can overlap between `billing` and `shipping`.
+- **In-memory rate limiter**: `api.py` stores per-IP request timestamps in process memory, so limits reset on restart and do not share across workers.
+- **Small eval set**: `eval_tickets.json` has 12 synthetic tickets (28 checks), which is a smoke benchmark rather than a production test suite.
+- **LLM nondeterminism & free-tier rate limits**: Groq free-tier 8,000 TPM / 200,000 TPD limits require pacing (`--sleep 55`), and model outputs can vary slightly across runs.

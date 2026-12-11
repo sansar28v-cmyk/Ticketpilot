@@ -1,4 +1,4 @@
-"""TicketPilot Week 2: Multi-round support-ticket triage agent."""
+"""TicketPilot: Multi-round support-ticket triage agent with RAG and guardrails."""
 import argparse
 import json
 import os
@@ -6,9 +6,10 @@ import re
 import sys
 import time
 from collections import Counter
+from datetime import datetime, timezone
 
 from dotenv import load_dotenv
-from groq import BadRequestError, Groq
+from groq import APITimeoutError, BadRequestError, Groq, RateLimitError
 
 from rag import get_cache_stats
 from tools import TOOL_FUNCTIONS, TOOLS
@@ -20,6 +21,12 @@ try:
     MAX_TOOL_ROUNDS = int(os.getenv("MAX_TOOL_ROUNDS", "5"))
 except ValueError:
     MAX_TOOL_ROUNDS = 5
+
+LOG_PATH = os.getenv("TRIAGE_LOG_PATH", "triage_log.jsonl")
+POLICY_KEYWORDS = (
+    "refund", "return", "shipping", "delivery", "billing", "charge",
+    "invoice", "warranty", "deadline", "fee", "policy", "damaged", "lost",
+)
 
 SYSTEM_PROMPT = """You are a support ticket triage agent. Your job is to classify incoming support tickets, look up verified facts using tools, and draft a helpful reply for a human agent to review.
 
@@ -34,46 +41,118 @@ Available tools and when to use them:
 Rules and boundaries:
 1. Never invent or guess order, shipping, or customer facts, or store policies, return addresses, fees, or features not returned by tools. Only cite facts returned by tools.
 2. Call search_policy_docs before drafting any reply that mentions a refund, deadline, delivery time, fee, or any policy rule. Use ONLY retrieved text for policy claims; never state a policy rule from memory.
-3. If search_policy_docs returns nothing relevant ("no relevant policy found") or the docs do not cover the question, state clearly that you cannot confirm the policy, and call escalate_to_human or ask the customer to wait for a human agent. Never invent a rule.
+3. If search_policy_docs returns nothing relevant ("no relevant policy found") or the docs do not cover the question, you MUST call escalate_to_human, set confidence to "low", and state clearly that you cannot confirm the policy. Never invent a rule.
 4. Never promise or approve a refund. Only draft a polite reply stating what our records/eligibility check and retrieved policy show.
 5. Always call lookup_order_status and check_refund_eligibility before replying about a refund.
 6. If no order ID is given and the customer is not asking to look up their account or a general policy, ask the customer for the order ID instead of guessing. Only call lookup_customer when order_id is missing or you specifically need customer tier/history.
-7. Only call classify_ticket_category when the category is genuinely ambiguous; for clear tickets, set the category directly in your final JSON to save tool rounds.
+7. Only call classify_ticket_category when the category is genuinely ambiguous; for clear tickets, set the category directly in your final JSON to save tool rounds. Category guide: "billing" (charges, invoices, payments, refunds, return fees), "shipping" (delivery, tracking, transit, delays), "bug" (app/website errors), "other" (general/pre-purchase questions, warranty, or uncovered topics).
 8. For vague, angry, legal-threat, or contradictory tickets, call escalate_to_human and set confidence to "low".
 9. Once you have all needed facts, stop calling tools and write your final assistant message as a raw JSON object with keys "category" ("billing", "shipping", "bug", or "other"), "reply" (drafted reply text), "confidence" ("high", "medium", or "low"), and "sources" (list of cited chunk IDs like ["refund_policy.txt#chunk0"], or [] if none). Never invoke a tool named "json" or "JSON"."""
 
 
-def parse_final_json(raw: str) -> dict:
-    """Strip markdown code fences and parse JSON, falling back gracefully."""
+def get_groq_client() -> Groq:
+    api_key = os.getenv("GROQ_API_KEY")
+    if not api_key:
+        raise RuntimeError("GROQ_API_KEY missing. Copy .env.example to .env and add your key.")
+    return Groq(api_key=api_key, max_retries=0)
+
+
+def parse_final_json(raw: str) -> tuple[dict, bool]:
+    """Strip markdown code fences and parse JSON, returning (data, parse_ok)."""
     text = (raw or "").strip()
     fence_match = re.search(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL)
     if fence_match:
         text = fence_match.group(1).strip()
     try:
         parsed = json.loads(text)
-        if isinstance(parsed, dict):
+        if isinstance(parsed, dict) and "reply" in parsed:
             raw_sources = parsed.get("sources") or []
             sources = [str(s) for s in raw_sources] if isinstance(raw_sources, list) else []
-            return {
-                "category": str(parsed.get("category", "other")).lower(),
-                "reply": str(parsed.get("reply", "")),
-                "confidence": str(parsed.get("confidence", "low")).lower(),
-                "sources": sources,
-            }
+            return (
+                {
+                    "category": str(parsed.get("category", "other")).lower(),
+                    "reply": str(parsed.get("reply", "")),
+                    "confidence": str(parsed.get("confidence", "low")).lower(),
+                    "sources": sources,
+                },
+                True,
+            )
     except json.JSONDecodeError:
         pass
-    return {
-        "category": "other",
-        "reply": raw.strip() if raw else "Unable to draft reply (invalid model output).",
-        "confidence": "low",
-        "sources": [],
+    return (
+        {
+            "category": "other",
+            "reply": raw.strip() if raw else "Unable to draft reply (invalid model output).",
+            "confidence": "low",
+            "sources": [],
+        },
+        False,
+    )
+
+
+def _is_policy_related(ticket: dict, category: str) -> bool:
+    if category in ("billing", "shipping"):
+        return True
+    text = f"{ticket.get('subject', '')} {ticket.get('body', '')}".lower()
+    return any(re.search(rf"\b{kw}\b", text) for kw in POLICY_KEYWORDS)
+
+
+def apply_guardrail(result: dict, ticket: dict, parse_ok: bool) -> str | None:
+    """Force human escalation on low-confidence, ungrounded policy, cap-hit, or unparseable replies."""
+    reasons = []
+    if result.get("cap_hit"):
+        reasons.append("max_tool_rounds_cap")
+    if not parse_ok:
+        reasons.append("unparseable_output")
+    if result.get("confidence") == "low":
+        reasons.append("low_confidence")
+    if _is_policy_related(ticket, result.get("category", "other")) and "search_policy_docs" not in result.get("tools_called", []):
+        reasons.append("missing_policy_search")
+
+    if not reasons:
+        return None
+
+    result["escalated"] = True
+    result["reply"] = "A human agent will follow up shortly."
+    return "; ".join(reasons)
+
+
+def mask_email(email: str | None) -> str | None:
+    if not email or "@" not in email:
+        return None
+    local, domain = email.split("@", 1)
+    masked_local = f"{local[0]}***" if local else "***"
+    return f"{masked_local}@{domain}"
+
+
+def log_triage_request(entry: dict, customer_email: str | None) -> None:
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "ticket_id": entry["ticket_id"],
+        "customer_email": mask_email(customer_email),
+        "category": entry["category"],
+        "tools_called": entry["tools_called"],
+        "confidence": entry["confidence"],
+        "escalated": entry["escalated"],
+        "guardrail_reason": entry["guardrail_reason"],
+        "latency_ms": entry["latency_ms"],
     }
+    with open(LOG_PATH, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
 
 
-def triage_ticket(client: Groq, ticket: dict) -> dict:
-    """Run the multi-round tool-calling loop for a single ticket."""
-    tid = ticket["id"]
-    subject = ticket["subject"]
+def triage_ticket(
+    ticket: dict,
+    client: Groq | None = None,
+    raise_on_api_error: bool = False,
+) -> dict:
+    """Run the multi-round tool-calling loop, guardrails, and logging for a single ticket."""
+    t0 = time.perf_counter()
+    if client is None:
+        client = get_groq_client()
+
+    tid = str(ticket.get("id") or ticket.get("ticket_id") or "TICKET-1")
+    subject = str(ticket.get("subject", ""))
     print(f"\n=== [{tid}] {subject} ===")
 
     user_msg = (
@@ -81,7 +160,7 @@ def triage_ticket(client: Groq, ticket: dict) -> dict:
         f"Customer Email: {ticket.get('customer_email')}\n"
         f"Order ID: {ticket.get('order_id')}\n"
         f"Subject: {subject}\n"
-        f"Body: {ticket['body']}"
+        f"Body: {ticket.get('body', '')}"
     )
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -89,8 +168,10 @@ def triage_ticket(client: Groq, ticket: dict) -> dict:
     ]
 
     tools_called = []
+    tool_trace = []
     escalated = False
     cap_hit = False
+    parse_ok = True
     final_data = None
 
     for round_num in range(1, MAX_TOOL_ROUNDS + 1):
@@ -111,33 +192,45 @@ def triage_ticket(client: Groq, ticket: dict) -> dict:
                         ],
                     )
                 except Exception as retry_exc:
+                    if raise_on_api_error:
+                        raise
                     print(f"  [ERROR] Round {round_num} API call failed: {retry_exc}")
                     final_data = {
                         "category": "other",
                         "reply": f"Triage failed due to API error: {retry_exc}",
                         "confidence": "low",
+                        "sources": [],
                     }
+                    parse_ok = False
                     break
             else:
+                if raise_on_api_error:
+                    raise
                 print(f"  [ERROR] Round {round_num} API call failed: {exc}")
                 final_data = {
                     "category": "other",
                     "reply": f"Triage failed due to API error: {exc}",
                     "confidence": "low",
+                    "sources": [],
                 }
+                parse_ok = False
                 break
-        except Exception as exc:
+        except (RateLimitError, APITimeoutError, Exception) as exc:
+            if raise_on_api_error:
+                raise
             print(f"  [ERROR] Round {round_num} API call failed: {exc}")
             final_data = {
                 "category": "other",
                 "reply": f"Triage failed due to API error: {exc}",
                 "confidence": "low",
+                "sources": [],
             }
+            parse_ok = False
             break
 
         msg = response.choices[0].message
         if not msg.tool_calls:
-            final_data = parse_final_json(msg.content or "")
+            final_data, parse_ok = parse_final_json(msg.content or "")
             break
 
         messages.append(
@@ -176,20 +269,34 @@ def triage_ticket(client: Groq, ticket: dict) -> dict:
                 else:
                     try:
                         result = func(**args)
-                    except TypeError as exc:
-                        result = {"error": f"Invalid arguments for {name}: {exc}"}
+                    except Exception as exc:
+                        result = {"error": f"Tool execution error for {name}: {exc}"}
+
+            result_str = json.dumps(result)
+            tool_trace.append(
+                {
+                    "round": round_num,
+                    "tool": name,
+                    "arguments": args,
+                    "result": result_str[:300] + ("..." if len(result_str) > 300 else ""),
+                }
+            )
 
             if name == "search_policy_docs" and isinstance(result, dict):
                 chunks = result.get("results", [])
                 note = result.get("note")
-                print(f"  [Round {round_num}] TOOL CALL: {name}({args}) -> {len(chunks)} chunk(s)" + (f" ({note})" if note else ""))
+                print(
+                    f"  [Round {round_num}] TOOL CALL: {name}({args}) -> {len(chunks)} chunk(s)"
+                    + (f" ({note})" if note else "")
+                )
                 for ch in chunks:
                     snippet = ch["text"].replace("\n", " ")[:120]
                     print(f"    - {ch['source']}#{ch['chunk_id']} (score={ch['score']}): {snippet}...")
             else:
                 print(f"  [Round {round_num}] TOOL CALL: {name}({args}) -> {result}")
+
             messages.append(
-                {"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)}
+                {"role": "tool", "tool_call_id": tc.id, "content": result_str}
             )
     else:
         cap_hit = True
@@ -202,23 +309,32 @@ def triage_ticket(client: Groq, ticket: dict) -> dict:
         }
 
     result_entry = {
+        "ticket_id": tid,
         "id": tid,
         "subject": subject,
         "category": final_data["category"],
-        "tools_called": tools_called,
-        "sources": final_data.get("sources", []),
-        "confidence": final_data["confidence"],
         "reply": final_data["reply"],
+        "confidence": final_data["confidence"],
+        "sources": final_data.get("sources", []),
+        "tools_called": tools_called,
+        "tool_trace": tool_trace,
+        "status": "cap_hit" if cap_hit else "completed",
         "escalated": escalated,
         "cap_hit": cap_hit,
-        "status": "cap_hit" if cap_hit else "completed",
+        "guardrail_reason": None,
+        "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
     }
+
+    guardrail_reason = apply_guardrail(result_entry, ticket, parse_ok)
+    result_entry["guardrail_reason"] = guardrail_reason
+    log_triage_request(result_entry, ticket.get("customer_email"))
 
     print(f"  Category     : {result_entry['category']}")
     print(f"  Tools Called : {', '.join(tools_called) if tools_called else 'none'}")
     print(f"  Sources Cited: {', '.join(result_entry['sources']) if result_entry['sources'] else 'none'}")
     print(f"  Confidence   : {result_entry['confidence']}")
-    print(f"  Status       : {result_entry['status']}")
+    print(f"  Escalated    : {result_entry['escalated']} (guardrail={guardrail_reason})")
+    print(f"  Status       : {result_entry['status']} ({result_entry['latency_ms']} ms)")
     print(f"  Draft Reply  : {result_entry['reply']}")
     return result_entry
 
@@ -247,13 +363,14 @@ def print_summary(results: list[dict]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="TicketPilot Week 2 triage agent")
+    parser = argparse.ArgumentParser(description="TicketPilot triage agent")
     parser.add_argument("--ticket", help="Run only a single ticket ID (e.g. T007)")
     args = parser.parse_args()
 
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key:
-        sys.exit("GROQ_API_KEY missing. Copy .env.example to .env and add your key.")
+    try:
+        client = get_groq_client()
+    except RuntimeError as exc:
+        sys.exit(str(exc))
 
     with open("tickets.json", "r", encoding="utf-8") as f:
         tickets = json.load(f)
@@ -263,12 +380,11 @@ def main() -> None:
         if not tickets:
             sys.exit(f"Ticket {args.ticket} not found in tickets.json.")
 
-    client = Groq(api_key=api_key, max_retries=0)
     results = []
     for idx, t in enumerate(tickets):
         if idx > 0:
             time.sleep(35)
-        results.append(triage_ticket(client, t))
+        results.append(triage_ticket(t, client=client))
 
     print_summary(results)
     with open("results.json", "w", encoding="utf-8") as f:
