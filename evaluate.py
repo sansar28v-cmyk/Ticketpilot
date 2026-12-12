@@ -1,13 +1,11 @@
 """TicketPilot Week 4: Evaluation suite for the triage agent and HTTP API."""
 import argparse
 import json
-import sys
+import os
 import time
 import urllib.error
 import urllib.request
 from collections import defaultdict
-
-from groq import RateLimitError
 
 from agent import get_groq_client, triage_ticket
 
@@ -87,18 +85,29 @@ def evaluate_one(ticket: dict, res: dict) -> list[dict]:
 
 
 def main() -> None:
+    try:
+        default_delay = float(os.getenv("EVAL_DELAY_SECONDS", "30"))
+    except ValueError:
+        default_delay = 30.0
+
     parser = argparse.ArgumentParser(description="Evaluate TicketPilot triage agent")
     parser.add_argument("--api", help="Optional API base URL (e.g. http://127.0.0.1:8000)")
-    parser.add_argument("--sleep", type=float, default=35.0, help="Seconds to wait between tickets")
+    parser.add_argument("--sleep", type=float, default=default_delay, help="Seconds to wait between tickets")
     parser.add_argument("--tickets", default="eval_tickets.json", help="Path to eval tickets JSON")
+    parser.add_argument("--only", help="Comma-separated ticket IDs to run (e.g. E09,E11)")
     args = parser.parse_args()
 
     with open(args.tickets, "r", encoding="utf-8") as f:
         eval_tickets = json.load(f)
 
+    if args.only:
+        wanted = {tid.strip().upper() for tid in args.only.split(",") if tid.strip()}
+        eval_tickets = [t for t in eval_tickets if t["id"].upper() in wanted]
+
     client = None if args.api else get_groq_client()
 
     all_results = []
+    rate_limited_tickets = []
     per_type = defaultdict(lambda: {"passed": 0, "total": 0})
     total_checks = 0
     total_passed = 0
@@ -111,10 +120,30 @@ def main() -> None:
             if args.api:
                 res = _call_api(args.api, ticket)
             else:
-                res = triage_ticket(ticket, client=client, raise_on_api_error=True)
-        except (RateLimitError, RuntimeError) as exc:
-            print(f"\n[STOP] Evaluation stopped at {ticket['id']}: {exc}")
-            sys.exit(1)
+                res = triage_ticket(ticket, client=client, raise_on_api_error=False)
+        except RuntimeError as exc:
+            print(f"[RATE_LIMITED] {ticket['id']} ({ticket['subject']}) -> {exc}")
+            rate_limited_tickets.append(ticket["id"])
+            all_results.append({
+                "ticket_id": ticket["id"],
+                "passed": None,
+                "rate_limited": True,
+                "checks": [],
+                "result": {"status": "rate_limited", "error": str(exc)},
+            })
+            continue
+
+        if res.get("status") == "rate_limited":
+            print(f"[RATE_LIMITED] {ticket['id']} ({ticket['subject']}) -> excluded from accuracy")
+            rate_limited_tickets.append(ticket["id"])
+            all_results.append({
+                "ticket_id": ticket["id"],
+                "passed": None,
+                "rate_limited": True,
+                "checks": [],
+                "result": res,
+            })
+            continue
 
         if res.get("escalated"):
             escalation_count += 1
@@ -137,19 +166,23 @@ def main() -> None:
         all_results.append({
             "ticket_id": ticket["id"],
             "passed": ticket_passed,
+            "rate_limited": False,
             "checks": checks,
             "result": res,
         })
 
+    evaluated_count = len(all_results) - len(rate_limited_tickets)
     overall_acc = (total_passed / total_checks * 100.0) if total_checks else 0.0
     print("\n" + "=" * 55)
     print("EVALUATION SUMMARY")
     print("=" * 55)
-    print(f"Total tickets   : {len(all_results)}")
-    print(f"Total checks    : {total_checks}")
-    print(f"Passed checks   : {total_passed}")
-    print(f"Overall accuracy: {overall_acc:.1f}%")
-    print(f"Escalated count : {escalation_count}")
+    print(f"Total tickets       : {len(all_results)}")
+    print(f"Evaluated tickets   : {evaluated_count}")
+    print(f"Rate-limited tickets: {len(rate_limited_tickets)}" + (f" {rate_limited_tickets}" if rate_limited_tickets else ""))
+    print(f"Total checks        : {total_checks}")
+    print(f"Passed checks       : {total_passed}")
+    print(f"Overall accuracy    : {overall_acc:.1f}% (excludes rate-limited)")
+    print(f"Escalated count     : {escalation_count}")
     print("Per-check accuracy:")
     for ctype, counts in per_type.items():
         pct = (counts["passed"] / counts["total"] * 100.0) if counts["total"] else 0.0
@@ -161,6 +194,9 @@ def main() -> None:
             {
                 "summary": {
                     "total_tickets": len(all_results),
+                    "evaluated_tickets": evaluated_count,
+                    "rate_limited_count": len(rate_limited_tickets),
+                    "rate_limited_tickets": rate_limited_tickets,
                     "total_checks": total_checks,
                     "passed_checks": total_passed,
                     "overall_accuracy_pct": round(overall_acc, 1),

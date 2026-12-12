@@ -45,7 +45,14 @@ Rules and boundaries:
 4. Never promise or approve a refund. Only draft a polite reply stating what our records/eligibility check and retrieved policy show.
 5. Always call lookup_order_status and check_refund_eligibility before replying about a refund.
 6. If no order ID is given and the customer is not asking to look up their account or a general policy, ask the customer for the order ID instead of guessing. Only call lookup_customer when order_id is missing or you specifically need customer tier/history.
-7. Only call classify_ticket_category when the category is genuinely ambiguous; for clear tickets, set the category directly in your final JSON to save tool rounds. Category guide: "billing" (charges, invoices, payments, refunds, return fees), "shipping" (delivery, tracking, transit, delays), "bug" (app/website errors), "other" (general/pre-purchase questions, warranty, or uncovered topics).
+7. Only call classify_ticket_category when the category is genuinely ambiguous; for clear tickets, set the category directly in your final JSON to save tool rounds.
+
+CATEGORY RULES (decide by what the customer WANTS):
+- billing: the customer wants money back, a refund, a replacement, compensation, or reports a charge problem. This includes damaged or defective items. Example: "My order arrived cracked, I want a refund" -> billing.
+- shipping: the customer asks WHERE the parcel is or WHEN it arrives (tracking, delays, lost parcels). Example: "My parcel hasn't arrived" -> shipping.
+- bug: app or website errors.
+- other: everything else.
+Damage that leads to a refund or replacement request is ALWAYS billing, even though the item was shipped.
 8. For vague, angry, legal-threat, or contradictory tickets, call escalate_to_human and set confidence to "low".
 9. Once you have all needed facts, stop calling tools and write your final assistant message as a raw JSON object with keys "category" ("billing", "shipping", "bug", or "other"), "reply" (drafted reply text), "confidence" ("high", "medium", or "low"), and "sources" (list of cited chunk IDs like ["refund_policy.txt#chunk0"], or [] if none). Never invoke a tool named "json" or "JSON"."""
 
@@ -109,12 +116,12 @@ def apply_guardrail(result: dict, ticket: dict, parse_ok: bool) -> str | None:
     if _is_policy_related(ticket, result.get("category", "other")) and "search_policy_docs" not in result.get("tools_called", []):
         reasons.append("missing_policy_search")
 
-    if not reasons:
+    if not reasons and not result.get("escalated"):
         return None
 
     result["escalated"] = True
     result["reply"] = "A human agent will follow up shortly."
-    return "; ".join(reasons)
+    return "; ".join(reasons) if reasons else "escalated_by_agent"
 
 
 def mask_email(email: str | None) -> str | None:
@@ -139,6 +146,29 @@ def log_triage_request(entry: dict, customer_email: str | None) -> None:
     }
     with open(LOG_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
+
+
+def _parse_retry_after_seconds(err_msg: str) -> float:
+    """Extract wait duration in seconds from Groq 'Please try again in ...' message."""
+    match = re.search(r"try again in\s+(?:(\d+)m)?([\d.]+)s", err_msg, re.IGNORECASE)
+    if not match:
+        return 10.0
+    minutes = int(match.group(1)) if match.group(1) else 0
+    seconds = float(match.group(2))
+    return minutes * 60.0 + seconds
+
+
+def _call_with_rate_limit_retry(client: Groq, max_retries: int = 3, **kwargs):
+    """Call Groq chat completions, retrying 429s up to max_retries times."""
+    for attempt in range(max_retries + 1):
+        try:
+            return client.chat.completions.create(**kwargs)
+        except RateLimitError as exc:
+            if attempt >= max_retries:
+                raise
+            wait_sec = _parse_retry_after_seconds(str(exc)) + 2.0
+            print(f"  [429] Rate limited; sleeping {wait_sec:.1f}s (retry {attempt + 1}/{max_retries})...")
+            time.sleep(wait_sec)
 
 
 def triage_ticket(
@@ -171,18 +201,20 @@ def triage_ticket(
     tool_trace = []
     escalated = False
     cap_hit = False
+    rate_limited = False
     parse_ok = True
     final_data = None
 
     for round_num in range(1, MAX_TOOL_ROUNDS + 1):
         try:
-            response = client.chat.completions.create(
-                model=MODEL, messages=messages, tools=TOOLS, tool_choice="auto"
+            response = _call_with_rate_limit_retry(
+                client, model=MODEL, messages=messages, tools=TOOLS, tool_choice="auto"
             )
         except BadRequestError as exc:
             if "tool_use_failed" in str(exc) and "which was not in request.tools" in str(exc):
                 try:
-                    response = client.chat.completions.create(
+                    response = _call_with_rate_limit_retry(
+                        client,
                         model=MODEL,
                         messages=messages + [
                             {
@@ -191,6 +223,19 @@ def triage_ticket(
                             }
                         ],
                     )
+                except RateLimitError as retry_exc:
+                    if raise_on_api_error:
+                        raise
+                    print(f"  [ERROR] Round {round_num} rate-limited after retries: {retry_exc}")
+                    rate_limited = True
+                    final_data = {
+                        "category": "other",
+                        "reply": f"Rate limited after retries: {retry_exc}",
+                        "confidence": "low",
+                        "sources": [],
+                    }
+                    parse_ok = False
+                    break
                 except Exception as retry_exc:
                     if raise_on_api_error:
                         raise
@@ -215,7 +260,20 @@ def triage_ticket(
                 }
                 parse_ok = False
                 break
-        except (RateLimitError, APITimeoutError, Exception) as exc:
+        except RateLimitError as exc:
+            if raise_on_api_error:
+                raise
+            print(f"  [ERROR] Round {round_num} rate-limited after retries: {exc}")
+            rate_limited = True
+            final_data = {
+                "category": "other",
+                "reply": f"Rate limited after retries: {exc}",
+                "confidence": "low",
+                "sources": [],
+            }
+            parse_ok = False
+            break
+        except (APITimeoutError, Exception) as exc:
             if raise_on_api_error:
                 raise
             print(f"  [ERROR] Round {round_num} API call failed: {exc}")
@@ -308,6 +366,7 @@ def triage_ticket(
             "sources": [],
         }
 
+    status = "rate_limited" if rate_limited else ("cap_hit" if cap_hit else "completed")
     result_entry = {
         "ticket_id": tid,
         "id": tid,
@@ -318,7 +377,7 @@ def triage_ticket(
         "sources": final_data.get("sources", []),
         "tools_called": tools_called,
         "tool_trace": tool_trace,
-        "status": "cap_hit" if cap_hit else "completed",
+        "status": status,
         "escalated": escalated,
         "cap_hit": cap_hit,
         "guardrail_reason": None,
